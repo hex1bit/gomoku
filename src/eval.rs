@@ -1,9 +1,15 @@
-//! 静态评估。C1/C2 类型替换；算法保持 B 阶段原样（line 字符串扫描）。
+//! 静态评估（D2 升级版）。
 //!
-//! D1/D2/D3 会替换为：静态 LINES 表 + 表驱动 pattern + Incremental 增量评估器。
-#![allow(clippy::needless_range_loop)]
+//! - 用 `crate::lines` 静态预生成的 LINES 表，避免 per-call `Vec` 构造（D1）。
+//! - 用 `crate::pattern::classify_line` 输出 `PatternCount`，识别活四/冲四/活三/眠三/活二/眠二（D2）。
+//! - 聚合后追加"组合奖励"：双活三、四三、双四 → near-win；含 live4 / 五连直接接近 win 分。
+//!
+//! 旧的字符串扫描风格 `score_line` 保留为单元测试可见的辅助函数，
+//! 调用方应使用 `evaluate_board`。
 
-use crate::board::{Board, SIZE, Stone, WIN_LEN};
+use crate::board::{Board, Stone};
+use crate::lines::lines;
+use crate::pattern::{LinePatterns, PatternCount, classify_line};
 
 // ── scoring constants ────────────────────────────────────────────
 pub const WIN_SCORE: i64 = 10_000_000;
@@ -14,126 +20,106 @@ pub const DEAD3: i64 = 1_000;
 pub const LIVE2: i64 = 100;
 pub const DEAD2: i64 = 10;
 
-pub fn score_line(line: &[Stone], player: Stone) -> i64 {
-    debug_assert_ne!(player, Stone::Empty);
-    let opp = player.opp();
-    let n = line.len();
-    let mut score = 0i64;
-    let mut i = 0;
-    while i < n {
-        if line[i] == player {
-            let start = i;
-            while i < n && line[i] == player {
-                i += 1;
-            }
-            let count = i - start;
-            let open_left = start > 0 && line[start - 1] == Stone::Empty;
-            let open_right = i < n && line[i] == Stone::Empty;
-            let blocked_both = (start == 0 || line[start - 1] == opp) && (i == n || line[i] == opp);
-            if blocked_both {
-                continue;
-            }
-            let live = open_left && open_right;
-            score += match count {
-                c if c >= 5 => WIN_SCORE,
-                4 if live => LIVE4,
-                4 => DEAD4,
-                3 if live => LIVE3,
-                3 => DEAD3,
-                2 if live => LIVE2,
-                2 => DEAD2,
-                _ => 1,
-            };
-        } else {
-            i += 1;
-        }
-    }
-    score
+/// 组合威胁奖励：双活三 / 三四 / 双四 ≈ 接近必胜。
+pub const COMBO_NEAR_WIN: i64 = 5_000_000;
+
+/// 把单方的 `PatternCount` 翻译成基础分（不含组合奖励）。
+pub fn score_count(pc: &PatternCount) -> i64 {
+    pc.five as i64 * WIN_SCORE
+        + pc.live4 as i64 * LIVE4
+        + pc.dead4 as i64 * DEAD4
+        + pc.live3 as i64 * LIVE3
+        + pc.dead3 as i64 * DEAD3
+        + pc.live2 as i64 * LIVE2
+        + pc.dead2 as i64 * DEAD2
 }
 
-pub fn extract_lines(board: &Board) -> Vec<Vec<Stone>> {
-    let mut lines: Vec<Vec<Stone>> = Vec::new();
-
-    // rows
-    for r in 0..SIZE {
-        lines.push((0..SIZE).map(|c| board.at(r, c)).collect());
+/// 单方组合威胁奖励。
+///
+/// - five ≥ 1：交给基础分，已是 WIN_SCORE。
+/// - live4 ≥ 1：必胜（对手只能堵一端）→ COMBO_NEAR_WIN。
+/// - dead4 ≥ 2（双四）：对手无法同时挡两个 → COMBO_NEAR_WIN。
+/// - dead4 ≥ 1 + live3 ≥ 1（四三）：对手只能挡一边 → COMBO_NEAR_WIN。
+/// - live3 ≥ 2（双活三）：对手必出活四接 → COMBO_NEAR_WIN。
+pub fn score_combo(pc: &PatternCount) -> i64 {
+    if pc.five > 0 {
+        return 0; // 已含在 score_count 里。
     }
-    // cols
-    for c in 0..SIZE {
-        lines.push((0..SIZE).map(|r| board.at(r, c)).collect());
+    if pc.live4 > 0 {
+        return COMBO_NEAR_WIN;
     }
-    // diagonals top-left → bottom-right
-    for start in 0..SIZE {
-        let diag: Vec<Stone> = (0..)
-            .map_while(|k| {
-                if start + k < SIZE {
-                    Some(board.at(start + k, k))
-                } else {
-                    None
-                }
-            })
-            .collect();
-        if diag.len() >= WIN_LEN {
-            lines.push(diag);
-        }
-        if start > 0 {
-            let diag: Vec<Stone> = (0..)
-                .map_while(|k| {
-                    if start + k < SIZE {
-                        Some(board.at(k, start + k))
-                    } else {
-                        None
-                    }
-                })
-                .collect();
-            if diag.len() >= WIN_LEN {
-                lines.push(diag);
-            }
-        }
+    if pc.dead4 >= 2 || (pc.dead4 >= 1 && pc.live3 >= 1) {
+        return COMBO_NEAR_WIN;
     }
-    // diagonals top-right → bottom-left
-    for start in 0..SIZE {
-        let diag: Vec<Stone> = (0..)
-            .map_while(|k| {
-                let c = (SIZE - 1) as i32 - k as i32;
-                if start + k < SIZE && c >= 0 {
-                    Some(board.at(start + k, c as usize))
-                } else {
-                    None
-                }
-            })
-            .collect();
-        if diag.len() >= WIN_LEN {
-            lines.push(diag);
-        }
-        if start > 0 {
-            let c0 = SIZE - 1 - start;
-            let diag: Vec<Stone> = (0..)
-                .map_while(|k| {
-                    let c = c0 as i32 - k as i32;
-                    if k < SIZE && c >= 0 {
-                        Some(board.at(k, c as usize))
-                    } else {
-                        None
-                    }
-                })
-                .collect();
-            if diag.len() >= WIN_LEN {
-                lines.push(diag);
-            }
-        }
+    if pc.live3 >= 2 {
+        return COMBO_NEAR_WIN;
     }
-    lines
+    0
 }
 
+/// 单方总分 = 基础分 + 组合奖励。
+#[inline]
+pub fn score_player(pc: &PatternCount) -> i64 {
+    score_count(pc) + score_combo(pc)
+}
+
+/// 把 `Board` 从 `player` 视角做整盘评估。
 pub fn evaluate_board(board: &Board, player: Stone) -> i64 {
     debug_assert_ne!(player, Stone::Empty);
+    let mut me_total = PatternCount::default();
+    let mut opp_total = PatternCount::default();
     let opp = player.opp();
-    let lines = extract_lines(board);
-    let mut score = 0i64;
-    for line in &lines {
-        score += score_line(line, player);
-        score -= score_line(line, opp);
+
+    // 复用一块 buffer，避免 per-line 分配。
+    let mut buf: Vec<Stone> = Vec::with_capacity(15);
+    for line in lines() {
+        buf.clear();
+        for &c in line.cells.iter() {
+            buf.push(board.at_idx(c as usize));
+        }
+        let lp = classify_line(&buf);
+        let (mine, theirs) = match player {
+            Stone::Black => (&lp.black, &lp.white),
+            Stone::White => (&lp.white, &lp.black),
+            Stone::Empty => unreachable!(),
+        };
+        me_total.add(mine);
+        opp_total.add(theirs);
     }
-    score
+    let _ = opp; // 未直接使用变量，仅做对照说明。
+
+    score_player(&me_total) - score_player(&opp_total)
+}
+
+// ── 辅助：按线编号取一线的 `LinePatterns`（给增量评估用）。
+
+/// 提取指定 line_id 的当前 `LinePatterns`。
+pub fn line_patterns_at(board: &Board, line_id: u16) -> LinePatterns {
+    let line = &lines()[line_id as usize];
+    let mut buf: Vec<Stone> = Vec::with_capacity(line.cells.len());
+    for &c in line.cells.iter() {
+        buf.push(board.at_idx(c as usize));
+    }
+    classify_line(&buf)
+}
+
+/// 单线分（供 Incremental 维护用）：返回 `[black_score, white_score]`，
+/// 分数定义与 `evaluate_board` 一致（含组合奖励——但**组合奖励在线级会重复**，
+/// 因此 Incremental 选择只在 line 上保存 base 分，combo 在聚合时一次性加）。
+#[inline]
+pub fn line_base_scores(lp: &LinePatterns) -> [i64; 2] {
+    [score_count(&lp.black), score_count(&lp.white)]
+}
+
+// ── 旧 API 兼容（仅给内部测试调用）─────────────────────────────
+
+/// 旧版 score_line（B 阶段算法）。保留是为了 smoke 测试保持兼容；
+/// 新代码请用 `pattern::classify_line` + `score_count`。
+pub fn score_line(line: &[Stone], player: Stone) -> i64 {
+    let pc = match player {
+        Stone::Black => classify_line(line).black,
+        Stone::White => classify_line(line).white,
+        Stone::Empty => panic!("score_line(Empty)"),
+    };
+    score_count(&pc)
 }

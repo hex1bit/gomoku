@@ -219,3 +219,52 @@ fn search_does_not_corrupt_board_on_timeout() {
         "search 后 hash 变了——make/unmake 不平衡"
     );
 }
+
+// ── D2 组合威胁识别 ─────────────────────────────────────────
+
+#[test]
+fn double_three_is_recognized_as_near_win() {
+    // 黑双活三：水平 _BBB_ + 垂直 _BBB_ 共用中心点。
+    // 评估应远高于普通局面（接近 COMBO_NEAR_WIN）。
+    use gomoku::eval::COMBO_NEAR_WIN;
+    let mut b = Board::new();
+    // 横向活三 6,7,8 / 垂直活三 (5,7)(6,7)(7,7) → 共用 (6,7) 实际上不正交，重新设计：
+    // 双活三需要两个独立活三。设计：
+    //   行 7: 6,7,8 = Black（活三）
+    //   列 8: 5,8 / 6,8 / 7,8 = Black？(7,8) 已是黑 → 列也三连。
+    b.set(7, 6, Stone::Black);
+    b.set(7, 7, Stone::Black);
+    b.set(7, 8, Stone::Black);
+    b.set(5, 8, Stone::Black);
+    b.set(6, 8, Stone::Black);
+    // 此时 (7,8) 同时在行的 _BBB_ 里和列的 BBB_ 里
+    // 列 8: rows 5,6,7 = Black, row 4=Empty, row 8=Empty → _BBB_ 活三 ✓
+    // 行 7: cols 6,7,8 = Black, col 5=Empty, col 9=Empty → _BBB_ 活三 ✓
+    let s = evaluate_board(&b, Stone::Black);
+    assert!(
+        s >= COMBO_NEAR_WIN / 2,
+        "双活三未识别为近胜：score = {}, 期望 ≥ {}",
+        s,
+        COMBO_NEAR_WIN / 2
+    );
+}
+
+#[test]
+fn ai_makes_double_three_attack() {
+    // 给黑（AI）一个能下出双活三的位置，验证 AI 选择该走法。
+    // 局面：
+    //   行 7: cols 7,8 = Black（活二）
+    //   列 8: rows 5,6 = Black（活二）
+    //   下 (7,8) 的话已有 → 重新设计：
+    //   黑已有：(7,6)(7,8) 行二 + (5,7)(6,7) 列二，下 (7,7) 同时形成行三 + 列三。
+    let mut b = Board::new();
+    b.set(7, 6, Stone::Black);
+    b.set(7, 8, Stone::Black);
+    b.set(5, 7, Stone::Black);
+    b.set(6, 7, Stone::Black);
+    // 白方在远端落几个不影响的子。
+    b.set(0, 0, Stone::White);
+    b.set(0, 1, Stone::White);
+    let m = ai_best_move(&mut b, Stone::Black).unwrap();
+    assert_eq!(m, (7, 7), "AI 没识别出双活三机会，走了 {:?}", m);
+}

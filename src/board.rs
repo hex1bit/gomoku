@@ -72,6 +72,12 @@ impl Board {
         self.cells[idx(r, c)]
     }
 
+    /// 用一维 idx 直接读 cell（给 LINES 表/增量评估用）。
+    #[inline]
+    pub fn at_idx(&self, i: usize) -> Stone {
+        self.cells[i]
+    }
+
     /// 落子。要求 `s != Empty` 且 `(r,c)` 当前为 `Empty`（debug assert）。
     #[inline]
     pub fn set(&mut self, r: usize, c: usize, s: Stone) {
