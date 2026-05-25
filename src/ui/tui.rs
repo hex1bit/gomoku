@@ -6,7 +6,7 @@ use std::io::{self, Write};
 
 use crossterm::{
     cursor, queue,
-    style::{Color, Print, ResetColor, SetBackgroundColor, SetForegroundColor},
+    style::{Color, Print, ResetColor, SetForegroundColor},
     terminal::{self, ClearType},
 };
 
@@ -94,50 +94,43 @@ pub fn draw(stdout: &mut impl Write, game: &Game, thinking: bool) -> io::Result<
             let is_cursor = (r, c) == game.cursor;
             match game.board.at(r, c) {
                 Stone::Black => {
-                    let s = if is_last { "(●)" } else { " ● " };
-                    if is_cursor {
-                        queue!(
-                            stdout,
-                            SetForegroundColor(Color::White),
-                            SetBackgroundColor(Color::Green),
-                            Print(s),
-                            ResetColor
-                        )?;
+                    // 光标优先于「最后落子」标记；都没有时显示普通棋子。
+                    let s = if is_cursor {
+                        "[●]"
+                    } else if is_last {
+                        "(●)"
                     } else {
-                        queue!(
-                            stdout,
-                            SetForegroundColor(Color::White),
-                            Print(s),
-                            ResetColor
-                        )?;
-                    }
+                        " ● "
+                    };
+                    queue!(
+                        stdout,
+                        SetForegroundColor(Color::White),
+                        Print(s),
+                        ResetColor
+                    )?;
                 }
                 Stone::White => {
-                    let s = if is_last { "(○)" } else { " ○ " };
-                    if is_cursor {
-                        queue!(
-                            stdout,
-                            SetForegroundColor(Color::Cyan),
-                            SetBackgroundColor(Color::Green),
-                            Print(s),
-                            ResetColor
-                        )?;
+                    let s = if is_cursor {
+                        "[○]"
+                    } else if is_last {
+                        "(○)"
                     } else {
-                        queue!(
-                            stdout,
-                            SetForegroundColor(Color::Cyan),
-                            Print(s),
-                            ResetColor
-                        )?;
-                    }
+                        " ○ "
+                    };
+                    queue!(
+                        stdout,
+                        SetForegroundColor(Color::Cyan),
+                        Print(s),
+                        ResetColor
+                    )?;
                 }
                 Stone::Empty => {
                     if is_cursor {
+                        // 空格 + 光标：亮黄色 [+] —— 与黑/白棋的 White/Cyan 都不冲突。
                         queue!(
                             stdout,
-                            SetForegroundColor(Color::Black),
-                            SetBackgroundColor(Color::Green),
-                            Print(" + "),
+                            SetForegroundColor(Color::Yellow),
+                            Print("[+]"),
                             ResetColor
                         )?;
                     } else {
