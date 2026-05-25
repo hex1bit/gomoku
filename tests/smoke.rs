@@ -4,6 +4,7 @@ use std::time::Instant;
 
 use gomoku::board::{Board, SIZE, Stone};
 use gomoku::eval::{WIN_SCORE, evaluate_board, score_line};
+use gomoku::forbidden::{ForbiddenKind, check_forbidden};
 use gomoku::rules::check_win;
 use gomoku::search::{SearchLimits, ai_best_move, ai_best_move_with_tt, get_candidates};
 use gomoku::tt::{Bound, Tt};
@@ -251,20 +252,89 @@ fn double_three_is_recognized_as_near_win() {
 
 #[test]
 fn ai_makes_double_three_attack() {
-    // 给黑（AI）一个能下出双活三的位置，验证 AI 选择该走法。
-    // 局面：
-    //   行 7: cols 7,8 = Black（活二）
-    //   列 8: rows 5,6 = Black（活二）
-    //   下 (7,8) 的话已有 → 重新设计：
-    //   黑已有：(7,6)(7,8) 行二 + (5,7)(6,7) 列二，下 (7,7) 同时形成行三 + 列三。
+    // 双活三是黑禁手——所以用 AI=白 演示同样的进攻（白不受禁手约束）。
+    // 局面：(7,6)(7,8)(5,7)(6,7) 都是白，下 (7,7) 同时形成行三 + 列三。
+    let mut b = Board::new();
+    b.set(7, 6, Stone::White);
+    b.set(7, 8, Stone::White);
+    b.set(5, 7, Stone::White);
+    b.set(6, 7, Stone::White);
+    // 黑方在远端落几个不影响的子。
+    b.set(0, 0, Stone::Black);
+    b.set(0, 1, Stone::Black);
+    let m = ai_best_move(&mut b, Stone::White).unwrap();
+    assert_eq!(m, (7, 7), "AI 没识别出双活三机会，走了 {:?}", m);
+}
+
+// ── E1 黑禁手 ───────────────────────────────────────────────
+
+#[test]
+fn forbidden_double_three_blocks_black() {
+    // 经典黑双活三局面：(7,6)(7,8)(5,7)(6,7) 下 (7,7) 同时形成行三+列三。
     let mut b = Board::new();
     b.set(7, 6, Stone::Black);
     b.set(7, 8, Stone::Black);
     b.set(5, 7, Stone::Black);
     b.set(6, 7, Stone::Black);
-    // 白方在远端落几个不影响的子。
+    assert_eq!(
+        check_forbidden(&mut b, 7, 7),
+        Some(ForbiddenKind::DoubleThree)
+    );
+}
+
+#[test]
+fn forbidden_long_connect_six() {
+    // BBBB_B 下中间空格 → 6 连 → 长连禁手。
+    let mut b = Board::new();
+    for c in 0..4 {
+        b.set(7, c, Stone::Black);
+    }
+    b.set(7, 5, Stone::Black);
+    assert_eq!(
+        check_forbidden(&mut b, 7, 4),
+        Some(ForbiddenKind::LongConnect)
+    );
+}
+
+#[test]
+fn ai_as_black_avoids_forbidden() {
+    // AI 执黑：在已构成「双三/双四 候选」局面里，AI 必须选其它点（或认输）。
+    let mut b = Board::new();
+    // 故意构造：黑 (7,6)(7,8)(5,7)(6,7)，黑（AI）下 (7,7) 会触发双三禁手。
+    b.set(7, 6, Stone::Black);
+    b.set(7, 8, Stone::Black);
+    b.set(5, 7, Stone::Black);
+    b.set(6, 7, Stone::Black);
+    // 让白也有几个子，避免局面太单薄。
     b.set(0, 0, Stone::White);
-    b.set(0, 1, Stone::White);
-    let m = ai_best_move(&mut b, Stone::Black).unwrap();
-    assert_eq!(m, (7, 7), "AI 没识别出双活三机会，走了 {:?}", m);
+    b.set(14, 14, Stone::White);
+    let m = ai_best_move(&mut b, Stone::Black);
+    if let Some((r, c)) = m {
+        // 验证 AI 选的点不是禁手。
+        assert_ne!((r, c), (7, 7), "AI 执黑下出了双三禁手");
+        let still_forbidden = check_forbidden(&mut b, r, c);
+        assert_eq!(
+            still_forbidden,
+            None,
+            "AI 执黑选了禁手点 {:?}: {:?}",
+            (r, c),
+            still_forbidden
+        );
+    }
+    // m == None 也合法：表示 AI 认输（黑全禁手）。
+}
+
+#[test]
+fn white_immune_to_forbidden_rules() {
+    // 白方下「双活三」是合法的——禁手只针对黑。
+    // 验证手段：把上面双三局面的所有黑换成白，AI 执白应该乐于下 (7,7)。
+    let mut b = Board::new();
+    b.set(7, 6, Stone::White);
+    b.set(7, 8, Stone::White);
+    b.set(5, 7, Stone::White);
+    b.set(6, 7, Stone::White);
+    b.set(0, 0, Stone::Black);
+    b.set(0, 1, Stone::Black);
+    let m = ai_best_move(&mut b, Stone::White).unwrap();
+    assert_eq!(m, (7, 7), "白方应可下双活三，AI 却选了 {:?}", m);
 }

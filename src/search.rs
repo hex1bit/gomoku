@@ -8,6 +8,7 @@
 use std::time::{Duration, Instant};
 
 use crate::board::{Board, Coord, SIZE, Stone, from_idx, idx};
+use crate::forbidden::check_forbidden;
 use crate::incr::Incremental;
 use crate::rules::check_win;
 use crate::tt::{Bound, Tt};
@@ -258,6 +259,18 @@ impl<'a> Searcher<'a> {
         if keyed.len() > cap {
             keyed.truncate(cap);
         }
+        // 黑方禁手过滤：长连/双四/双活三 直接跳过。
+        if side == Stone::Black {
+            let board = &mut *self.board;
+            keyed.retain(|(_, m)| check_forbidden(board, m.0, m.1).is_none());
+            if keyed.is_empty() {
+                // 黑方所有候选都是禁手 → 黑方在该节点判负。
+                // 从黑方视角：-(MATE - ply)；ply 越浅越糟。
+                let loss = -(MATE_SCORE - ply as i32);
+                self.tt.store(key, loss, None, depth as i8, Bound::Exact);
+                return Ok(loss);
+            }
+        }
 
         let alpha_orig = alpha;
         let mut best = -SCORE_INF;
@@ -373,6 +386,15 @@ impl<'a> Searcher<'a> {
         let cap = Self::cap_for_depth(depth);
         if keyed.len() > cap {
             keyed.truncate(cap);
+        }
+        // AI 执黑：过滤禁手着法。
+        if self.ai == Stone::Black {
+            let board = &mut *self.board;
+            keyed.retain(|(_, m)| check_forbidden(board, m.0, m.1).is_none());
+            if keyed.is_empty() {
+                // 黑方所有候选都禁手 → AI 认输（返回 None 让 game 视为投降）。
+                return Ok((None, -MATE_SCORE));
+            }
         }
 
         let mut alpha = -SCORE_INF;

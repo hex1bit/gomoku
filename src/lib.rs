@@ -9,9 +9,11 @@
 
 pub mod board;
 pub mod eval;
+pub mod forbidden;
 pub mod game;
 pub mod incr;
 pub mod lines;
+pub mod menu;
 pub mod pattern;
 pub mod rules;
 pub mod search;

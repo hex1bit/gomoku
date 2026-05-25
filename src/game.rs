@@ -1,8 +1,13 @@
-//! 游戏主循环。C1/C2：`Game` 内 `Board` 改 struct；`current/winner` 用 `Stone`/`Option<Stone>`。
+//! 游戏主循环。
 //!
-//! F 阶段会引入 `trait Player` + `GameLoop<P1, P2>` 泛型化。
+//! E1/F1：
+//! - 启动先跑菜单选 `GameMode`（人黑 / 人白 / 交替 / AI vs AI）。
+//! - 黑方落子前 `forbidden::check_forbidden`：禁手 → 黑判负。
+//! - 交替模式：每开一局自增 `game_index`，决定本局人执何色。
+//! - AI vs AI：每帧 AI 走一步，用 `event::poll` 让用户能 Q 中断。
 
 use std::io::{self, Write};
+use std::time::Duration;
 
 use crossterm::{
     cursor,
@@ -11,6 +16,8 @@ use crossterm::{
 };
 
 use crate::board::{Board, Coord, SIZE, Stone};
+use crate::forbidden::{ForbiddenKind, check_forbidden};
+use crate::menu::{GameMode, run_menu};
 use crate::rules::check_win;
 use crate::search::{SearchLimits, ai_best_move_with_tt};
 use crate::tt::Tt;
@@ -26,10 +33,30 @@ pub struct Game {
     pub move_count: u32,
     /// 跨着复用的置换表。`new()` 时清空。
     pub tt: Tt,
+    /// 对局模式（启动时由菜单确定）。
+    pub mode: GameMode,
+    /// 人执何色；`None` 表示双 AI 对弈。
+    pub human_side: Option<Stone>,
+    /// 当前是程序启动后的第几局（从 0 起）。
+    pub game_index: u32,
+    /// 黑方禁手判负记录。`Some(kind)` 表示本局以「黑禁手 kind」结束。
+    pub forbidden_loss: Option<ForbiddenKind>,
+    /// AI 是否被强制认输（黑方所有走法都禁手）。
+    pub ai_resigned: bool,
 }
 
 impl Game {
-    pub fn new() -> Self {
+    pub fn new(mode: GameMode, game_index: u32) -> Self {
+        let human_side = match mode {
+            GameMode::HumanBlack => Some(Stone::Black),
+            GameMode::HumanWhite => Some(Stone::White),
+            GameMode::Alternate => Some(if game_index.is_multiple_of(2) {
+                Stone::Black
+            } else {
+                Stone::White
+            }),
+            GameMode::AiVsAi => None,
+        };
         Game {
             board: Board::new(),
             cursor: (SIZE / 2, SIZE / 2),
@@ -39,61 +66,131 @@ impl Game {
             last_move: None,
             move_count: 0,
             tt: Tt::default(),
+            mode,
+            human_side,
+            game_index,
+            forbidden_loss: None,
+            ai_resigned: false,
+        }
+    }
+
+    /// 当前轮到的玩家是否是人类。
+    pub fn is_human_turn(&self) -> bool {
+        self.human_side == Some(self.current)
+    }
+
+    /// AI 执白？方便 UI 取标签。
+    pub fn ai_side(&self) -> Option<Stone> {
+        match self.human_side {
+            Some(Stone::Black) => Some(Stone::White),
+            Some(Stone::White) => Some(Stone::Black),
+            _ => None,
         }
     }
 }
 
-impl Default for Game {
-    fn default() -> Self {
-        Self::new()
+/// 落子：人和 AI 共用，含黑禁手 / 胜负判定。返回是否成功落子。
+fn try_place(game: &mut Game, r: usize, c: usize, side: Stone) -> bool {
+    if game.board.at(r, c) != Stone::Empty {
+        return false;
     }
+    // 黑禁手：先于 set 检查。
+    if side == Stone::Black
+        && let Some(kind) = check_forbidden(&mut game.board, r, c)
+    {
+        game.forbidden_loss = Some(kind);
+        game.winner = Some(Stone::White);
+        game.game_over = true;
+        return false;
+    }
+    game.board.set(r, c, side);
+    game.last_move = Some((r, c));
+    game.move_count += 1;
+    if check_win(&game.board, r, c, side) {
+        game.winner = Some(side);
+        game.game_over = true;
+    } else {
+        game.current = side.opp();
+    }
+    true
 }
 
-/// 启动一局游戏：进入 raw mode + alt screen，跑主循环，退出时清理。
+/// 启动一局：进入 raw mode + alt screen，跑菜单与主循环，退出时清理。
 pub fn run() -> io::Result<()> {
     let mut stdout = io::stdout();
     terminal::enable_raw_mode()?;
     execute!(stdout, terminal::EnterAlternateScreen, cursor::Hide)?;
 
-    let result = run_loop(&mut stdout);
+    let result = (|| -> io::Result<()> {
+        // 选择对局模式。
+        let mode = match run_menu(&mut stdout)? {
+            Some(m) => m,
+            None => return Ok(()),
+        };
+        run_loop(&mut stdout, mode)
+    })();
 
     execute!(stdout, terminal::LeaveAlternateScreen, cursor::Show)?;
     terminal::disable_raw_mode()?;
     result
 }
 
-fn run_loop<W: Write>(stdout: &mut W) -> io::Result<()> {
-    let mut game = Game::new();
+fn run_loop<W: Write>(stdout: &mut W, mode: GameMode) -> io::Result<()> {
+    let mut game_index: u32 = 0;
+    let mut game = Game::new(mode, game_index);
 
     'outer: loop {
-        // AI turn
-        if !game.game_over && game.current == Stone::White {
-            draw(stdout, &game, true)?;
+        // 渲染当前局面。
+        let thinking = !game.game_over && !game.is_human_turn();
+        draw(stdout, &game, thinking)?;
+
+        // AI 回合。
+        if !game.game_over && !game.is_human_turn() {
+            let ai_color = game.current;
             let limits = SearchLimits::timed(8, 800);
-            let (mv, _info) =
-                ai_best_move_with_tt(&mut game.board, Stone::White, &mut game.tt, limits);
-            if let Some((r, c)) = mv {
-                game.board.set(r, c, Stone::White);
-                game.last_move = Some((r, c));
-                game.move_count += 1;
-                if check_win(&game.board, r, c, Stone::White) {
-                    game.winner = Some(Stone::White);
+            let (mv, _info) = ai_best_move_with_tt(&mut game.board, ai_color, &mut game.tt, limits);
+            match mv {
+                Some((r, c)) => {
+                    let ok = try_place(&mut game, r, c, ai_color);
+                    // AI 算出来的着不应失败；若失败说明搜索 bug。理论上 try_place 在禁手时返回
+                    // false，但搜索已过滤禁手——出现这种情况就让 AI 认输。
+                    if !ok && !game.game_over {
+                        game.ai_resigned = true;
+                        game.winner = Some(ai_color.opp());
+                        game.game_over = true;
+                    }
+                }
+                None => {
+                    // 黑全禁手 → AI 认输。
+                    game.ai_resigned = true;
+                    game.winner = Some(ai_color.opp());
                     game.game_over = true;
-                } else {
-                    game.current = Stone::Black;
                 }
             }
+            // AI 走完立即重渲染。继续到下一轮。
+            continue;
         }
 
-        draw(stdout, &game, false)?;
+        // 人类输入（或 AI vs AI 模式下的 Q 中断）。
+        if game.mode == GameMode::AiVsAi && !game.game_over {
+            // 双 AI：用短轮询给用户中断的机会。
+            if event::poll(Duration::from_millis(80))?
+                && let Event::Key(KeyEvent { code, .. }) = event::read()?
+                && matches!(code, KeyCode::Char('q') | KeyCode::Char('Q'))
+            {
+                break 'outer;
+            }
+            continue;
+        }
 
-        // wait for valid input
+        // 等待人类按键。
         loop {
             if let Event::Key(KeyEvent { code, .. }) = event::read()? {
                 match code {
                     KeyCode::Char('q') | KeyCode::Char('Q') => break 'outer,
                     KeyCode::Char('r') | KeyCode::Char('R') => {
-                        game = Game::new();
+                        game_index += 1;
+                        game = Game::new(mode, game_index);
                         break;
                     }
                     KeyCode::Up if game.cursor.0 > 0 => {
@@ -114,22 +211,17 @@ fn run_loop<W: Write>(stdout: &mut W) -> io::Result<()> {
                     }
                     KeyCode::Enter | KeyCode::Char(' ') => {
                         if game.game_over {
-                            game = Game::new();
+                            // 任意确认键开下一局。
+                            game_index += 1;
+                            game = Game::new(mode, game_index);
                             break;
-                        } else if game.current == Stone::Black {
+                        }
+                        if game.is_human_turn() {
                             let (r, c) = game.cursor;
-                            if game.board.at(r, c) == Stone::Empty {
-                                game.board.set(r, c, Stone::Black);
-                                game.last_move = Some((r, c));
-                                game.move_count += 1;
-                                if check_win(&game.board, r, c, Stone::Black) {
-                                    game.winner = Some(Stone::Black);
-                                    game.game_over = true;
-                                } else {
-                                    game.current = Stone::White;
-                                }
-                                break;
-                            }
+                            let side = game.current;
+                            // try_place 内含禁手判定，禁手会直接结束本局。
+                            try_place(&mut game, r, c, side);
+                            break;
                         }
                     }
                     _ => {}

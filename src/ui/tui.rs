@@ -11,7 +11,9 @@ use crossterm::{
 };
 
 use crate::board::{SIZE, Stone};
+use crate::forbidden::ForbiddenKind;
 use crate::game::Game;
+use crate::menu::GameMode;
 
 pub const BX: u16 = 3;
 pub const BY: u16 = 2;
@@ -39,11 +41,28 @@ pub fn draw(stdout: &mut impl Write, game: &Game, thinking: bool) -> io::Result<
     queue!(stdout, terminal::Clear(ClearType::All))?;
 
     // title
+    let title = match game.mode {
+        GameMode::HumanBlack => "★  五子棋  ★   ● 你(黑) vs AI(白) ○".to_string(),
+        GameMode::HumanWhite => "★  五子棋  ★   ● AI(黑) vs 你(白) ○".to_string(),
+        GameMode::Alternate => {
+            let role = if game.human_side == Some(Stone::Black) {
+                "你=●黑  AI=○白"
+            } else {
+                "AI=●黑  你=○白"
+            };
+            format!(
+                "★  五子棋  ★   交替模式 第 {} 局：{}",
+                game.game_index + 1,
+                role
+            )
+        }
+        GameMode::AiVsAi => "★  五子棋  ★   AI vs AI（按 Q 退出）".to_string(),
+    };
     queue!(
         stdout,
         cursor::MoveTo(BX, 0),
         SetForegroundColor(Color::Yellow),
-        Print("★  五子棋 Gomoku  ★   ● 你(黑) vs AI(白) ○"),
+        Print(title),
         ResetColor
     )?;
 
@@ -163,18 +182,23 @@ pub fn draw(stdout: &mut impl Write, game: &Game, thinking: bool) -> io::Result<
         Print("─── 信息 ───"),
         ResetColor
     )?;
+    let (black_label, white_label): (&str, &str) = match game.human_side {
+        Some(Stone::Black) => (" ●  你  (黑棋)", " ○  AI (白棋)"),
+        Some(Stone::White) => (" ●  AI (黑棋)", " ○  你  (白棋)"),
+        Some(Stone::Empty) | None => (" ●  AI₁ (黑棋)", " ○  AI₂ (白棋)"),
+    };
     queue!(
         stdout,
         cursor::MoveTo(INFO_X, iy + 7),
         SetForegroundColor(Color::White),
-        Print(" ●  你  (黑棋)"),
+        Print(black_label),
         ResetColor
     )?;
     queue!(
         stdout,
         cursor::MoveTo(INFO_X, iy + 8),
         SetForegroundColor(Color::Cyan),
-        Print(" ○  AI (白棋)"),
+        Print(white_label),
         ResetColor
     )?;
     queue!(
@@ -199,18 +223,45 @@ pub fn draw(stdout: &mut impl Write, game: &Game, thinking: bool) -> io::Result<
         Print("─── 状态 ───"),
         ResetColor
     )?;
-    let (sc, st): (Color, &str) = if game.game_over {
-        match game.winner {
-            Some(Stone::Black) => (Color::Yellow, "★ 恭喜你赢了! ★"),
-            Some(Stone::White) => (Color::Red, "AI 获胜! 再来?"),
-            _ => (Color::White, "平局!"),
+    let (sc, st): (Color, String) = if game.game_over {
+        match (game.winner, game.forbidden_loss, game.ai_resigned) {
+            (Some(Stone::White), Some(ForbiddenKind::LongConnect), _) => {
+                (Color::Red, "★ 黑禁手·长连！白胜 ★".to_string())
+            }
+            (Some(Stone::White), Some(ForbiddenKind::DoubleFour), _) => {
+                (Color::Red, "★ 黑禁手·双四！白胜 ★".to_string())
+            }
+            (Some(Stone::White), Some(ForbiddenKind::DoubleThree), _) => {
+                (Color::Red, "★ 黑禁手·双活三！白胜 ★".to_string())
+            }
+            (Some(winner), _, true) => {
+                let s = match winner {
+                    Stone::Black => "AI 认输（白方禁手锁死）— 黑胜",
+                    Stone::White => "AI 认输（黑方禁手锁死）— 白胜",
+                    Stone::Empty => "—",
+                };
+                (Color::Magenta, s.to_string())
+            }
+            (Some(winner), _, _) => {
+                let won_human = game.human_side == Some(winner);
+                let s = match (winner, won_human) {
+                    (Stone::Black, true) => "★ 恭喜你赢了!（黑胜）",
+                    (Stone::Black, false) => "AI 获胜!（黑）",
+                    (Stone::White, true) => "★ 恭喜你赢了!（白胜）",
+                    (Stone::White, false) => "AI 获胜!（白）",
+                    _ => "—",
+                };
+                let color = if won_human { Color::Yellow } else { Color::Red };
+                (color, s.to_string())
+            }
+            _ => (Color::White, "平局!".to_string()),
         }
     } else if thinking {
-        (Color::Magenta, "AI 思考中...   ")
-    } else if game.current == Stone::Black {
-        (Color::Green, "轮到你落子 ●  ")
+        (Color::Magenta, "AI 思考中...   ".to_string())
+    } else if game.is_human_turn() {
+        (Color::Green, "轮到你落子    ".to_string())
     } else {
-        (Color::Cyan, "AI 准备落子...  ")
+        (Color::Cyan, "AI 准备落子...  ".to_string())
     };
     queue!(
         stdout,
