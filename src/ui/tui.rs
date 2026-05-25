@@ -17,23 +17,26 @@ use crate::menu::GameMode;
 
 pub const BX: u16 = 3;
 pub const BY: u16 = 2;
-pub const CW: u16 = 3;
+/// 单元格宽（屏幕列数）。每格 4 列让黑白棋之间留出更多空隙。
+pub const CW: u16 = 4;
+/// 单元格高（屏幕行数）。第 1 行是棋子/连线，第 2 行只画垂直连线。
+pub const RH: u16 = 2;
 pub const INFO_X: u16 = BX + SIZE as u16 * CW + 3;
 
 pub fn grid_sym(r: usize, c: usize) -> &'static str {
     let last = SIZE - 1;
     let star = matches!((r, c), (3, 3) | (3, 11) | (7, 7) | (11, 3) | (11, 11));
     match (r, c) {
-        (0, 0) => "┌─ ",
-        (0, x) if x == last => "┐  ",
-        (y, 0) if y == last => "└─ ",
-        (y, x) if y == last && x == last => "┘  ",
-        (0, _) => "┬─ ",
-        (y, _) if y == last => "┴─ ",
-        (_, 0) => "├─ ",
-        (_, x) if x == last => "┤  ",
-        _ if star => "╋─ ",
-        _ => "┼─ ",
+        (0, 0) => "┌── ",
+        (0, x) if x == last => "┐   ",
+        (y, 0) if y == last => "└── ",
+        (y, x) if y == last && x == last => "┘   ",
+        (0, _) => "┬── ",
+        (y, _) if y == last => "┴── ",
+        (_, 0) => "├── ",
+        (_, x) if x == last => "┤   ",
+        _ if star => "╋── ",
+        _ => "┼── ",
     }
 }
 
@@ -72,14 +75,14 @@ pub fn draw(stdout: &mut impl Write, game: &Game, thinking: bool) -> io::Result<
             stdout,
             cursor::MoveTo(BX + c as u16 * CW, 1),
             SetForegroundColor(Color::DarkGrey),
-            Print(format!("{:<3}", c + 1)),
+            Print(format!("{:<4}", c + 1)),
             ResetColor
         )?;
     }
 
     // board
     for r in 0..SIZE {
-        let y = BY + r as u16;
+        let y = BY + r as u16 * RH;
         queue!(
             stdout,
             cursor::MoveTo(0, y),
@@ -95,12 +98,13 @@ pub fn draw(stdout: &mut impl Write, game: &Game, thinking: bool) -> io::Result<
             match game.board.at(r, c) {
                 Stone::Black => {
                     // 光标优先于「最后落子」标记；都没有时显示普通棋子。
+                    // 4-列宽：尾随 1 个空格让格子之间留白。
                     let s = if is_cursor {
-                        "[●]"
+                        "[●] "
                     } else if is_last {
-                        "(●)"
+                        "(●) "
                     } else {
-                        " ● "
+                        " ●  "
                     };
                     queue!(
                         stdout,
@@ -111,11 +115,11 @@ pub fn draw(stdout: &mut impl Write, game: &Game, thinking: bool) -> io::Result<
                 }
                 Stone::White => {
                     let s = if is_cursor {
-                        "[○]"
+                        "[○] "
                     } else if is_last {
-                        "(○)"
+                        "(○) "
                     } else {
-                        " ○ "
+                        " ○  "
                     };
                     queue!(
                         stdout,
@@ -130,7 +134,7 @@ pub fn draw(stdout: &mut impl Write, game: &Game, thinking: bool) -> io::Result<
                         queue!(
                             stdout,
                             SetForegroundColor(Color::Yellow),
-                            Print("[+]"),
+                            Print("[+] "),
                             ResetColor
                         )?;
                     } else {
@@ -142,6 +146,20 @@ pub fn draw(stdout: &mut impl Write, game: &Game, thinking: bool) -> io::Result<
                         )?;
                     }
                 }
+            }
+        }
+        // 行间垂直连线（最后一行后不画）。
+        if r < SIZE - 1 {
+            let yv = y + 1;
+            for c in 0..SIZE {
+                let x = BX + c as u16 * CW;
+                queue!(
+                    stdout,
+                    cursor::MoveTo(x, yv),
+                    SetForegroundColor(Color::DarkGrey),
+                    Print("│"),
+                    ResetColor
+                )?;
             }
         }
     }
@@ -285,7 +303,7 @@ pub fn draw(stdout: &mut impl Write, game: &Game, thinking: bool) -> io::Result<
     // footer
     queue!(
         stdout,
-        cursor::MoveTo(BX, BY + SIZE as u16 + 1),
+        cursor::MoveTo(BX, BY + SIZE as u16 * RH),
         SetForegroundColor(Color::DarkGrey),
         Print("[ ]=光标  (●)(○)=最后落子  ╋=星位"),
         ResetColor
