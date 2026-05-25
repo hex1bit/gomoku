@@ -6,7 +6,7 @@ use std::io::{self, Write};
 
 use crossterm::{
     cursor, queue,
-    style::{Color, Print, ResetColor, SetForegroundColor},
+    style::{Attribute, Color, Print, ResetColor, SetAttribute, SetForegroundColor},
     terminal::{self, ClearType},
 };
 
@@ -99,32 +99,38 @@ pub fn draw(stdout: &mut impl Write, game: &Game, thinking: bool) -> io::Result<
                 Stone::Black => {
                     // 光标优先于「最后落子」标记；都没有时显示普通棋子。
                     // 4-列宽：尾随 1 个空格让格子之间留白。
+                    // ⬤ 是「BLACK LARGE CIRCLE」(U+2B24)，比 ● 更大更醒目。
                     let s = if is_cursor {
-                        "[●] "
+                        "[⬤] "
                     } else if is_last {
-                        "(●) "
+                        "(⬤) "
                     } else {
-                        " ●  "
+                        " ⬤  "
                     };
                     queue!(
                         stdout,
                         SetForegroundColor(Color::White),
+                        SetAttribute(Attribute::Bold),
                         Print(s),
+                        SetAttribute(Attribute::Reset),
                         ResetColor
                     )?;
                 }
                 Stone::White => {
+                    // ◯ 是「LARGE CIRCLE」(U+25EF)，比 ○ 大且笔画更粗。
                     let s = if is_cursor {
-                        "[○] "
+                        "[◯] "
                     } else if is_last {
-                        "(○) "
+                        "(◯) "
                     } else {
-                        " ○  "
+                        " ◯  "
                     };
                     queue!(
                         stdout,
                         SetForegroundColor(Color::Cyan),
+                        SetAttribute(Attribute::Bold),
                         Print(s),
+                        SetAttribute(Attribute::Reset),
                         ResetColor
                     )?;
                 }
