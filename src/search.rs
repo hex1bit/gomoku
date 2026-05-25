@@ -26,6 +26,9 @@ pub struct SearchLimits {
     pub max_depth: i32,
     pub soft_ms: u64,
     pub hard_ms: u64,
+    /// 开启「开局加权随机」：搜索完成后从 top-3 按 [60/30/10] 权重随机一个着法，
+    /// 而不是纯 arg-max。仅在开局前几步打开（外部决定），中残局保持确定性。
+    pub opening_random: bool,
 }
 
 impl SearchLimits {
@@ -34,6 +37,7 @@ impl SearchLimits {
             max_depth: d,
             soft_ms: u64::MAX,
             hard_ms: u64::MAX,
+            opening_random: false,
         }
     }
     pub fn timed(max_depth: i32, total_ms: u64) -> Self {
@@ -41,7 +45,12 @@ impl SearchLimits {
             max_depth,
             soft_ms: total_ms / 2,
             hard_ms: total_ms,
+            opening_random: false,
         }
+    }
+    pub fn with_opening_random(mut self, b: bool) -> Self {
+        self.opening_random = b;
+        self
     }
 }
 
@@ -83,11 +92,20 @@ pub struct Searcher<'a> {
     history: [[i32; SIZE * SIZE]; 3],
     /// 增量评估器（D3）：每次 set/clear 后只 refresh 4 条受影响线。
     incr: Incremental,
+    /// LCG 随机数生成器，用于 `opening_random`。每次 `Searcher::new` 由系统时间播种。
+    rng: u64,
+    /// 上一次完成的 `root_search` 输出：(coord, score) 按 score 降序排列。
+    last_root_ranking: Vec<(Coord, i32)>,
 }
 
 impl<'a> Searcher<'a> {
     pub fn new(board: &'a mut Board, ai: Stone, tt: &'a mut Tt, limits: SearchLimits) -> Self {
         let incr = Incremental::from_board(board);
+        // 用系统时间纳秒做随机种子；XOR 一个常数避开 seed=0 退化情形。
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0xC0FFEE);
         Searcher {
             board,
             ai,
@@ -99,6 +117,8 @@ impl<'a> Searcher<'a> {
             killers: [Killers::default(); MAX_PLY],
             history: [[0i32; SIZE * SIZE]; 3],
             incr,
+            rng: nanos ^ 0x9E37_79B9_7F4A_7C15,
+            last_root_ranking: Vec::new(),
         }
     }
 
@@ -368,7 +388,22 @@ impl<'a> Searcher<'a> {
         info.nodes = self.nodes;
         info.elapsed = self.start.elapsed();
         info.best_score = best_score;
-        (best_move, info)
+
+        // 开局加权随机：仅当 limits.opening_random=true，且本次搜索得到了 ranking
+        // 且最佳分远未达到必胜阈值（不要为了随机放弃明显赢着）。
+        let final_move = if self.limits.opening_random
+            && !self.last_root_ranking.is_empty()
+            && best_move.is_some()
+            && best_score.abs() < MATE_SCORE / 2
+        {
+            Some(pick_opening_weighted(
+                &self.last_root_ranking,
+                &mut self.rng,
+            ))
+        } else {
+            best_move
+        };
+        (final_move, info)
     }
 
     fn root_search(&mut self, depth: i32) -> Result<(Option<Coord>, i32), TimedOut> {
@@ -401,6 +436,8 @@ impl<'a> Searcher<'a> {
         let beta = SCORE_INF;
         let mut best_score = -SCORE_INF;
         let mut best_move: Option<Coord> = Some(keyed[0].1);
+        // 收集本次迭代每个 root 候选的 final score；末尾排序存到 self.last_root_ranking。
+        let mut all_scores: Vec<(Coord, i32)> = Vec::with_capacity(keyed.len());
 
         for (i, (_, m)) in keyed.iter().enumerate() {
             let (r, c) = *m;
@@ -409,6 +446,7 @@ impl<'a> Searcher<'a> {
                 self.unmake(r, c);
                 let s = MATE_SCORE;
                 self.tt.store(key, s, Some(*m), depth as i8, Bound::Exact);
+                // 立即胜直接返回；不更新 last_root_ranking（保留上一层）。
                 return Ok((Some(*m), s));
             }
             // 同 pvs：timeout 必须先 unmake 再上抛。
@@ -428,6 +466,7 @@ impl<'a> Searcher<'a> {
             };
             self.unmake(r, c);
             let score = score_res?;
+            all_scores.push((*m, score));
             if score > best_score {
                 best_score = score;
                 best_move = Some(*m);
@@ -436,10 +475,40 @@ impl<'a> Searcher<'a> {
                 alpha = best_score;
             }
         }
+        all_scores.sort_unstable_by(|a, b| b.1.cmp(&a.1));
+        self.last_root_ranking = all_scores;
         self.tt
             .store(key, best_score, best_move, depth as i8, Bound::Exact);
         Ok((best_move, best_score))
     }
+}
+
+// ── 开局加权随机（仅在 SearchLimits.opening_random=true 时启用）──────
+
+#[inline]
+fn next_rand(rng: &mut u64) -> u64 {
+    *rng = rng
+        .wrapping_mul(6364136223846793005)
+        .wrapping_add(1442695040888963407);
+    *rng
+}
+
+/// 从已按 score 降序排列的 root 候选里按权重 [60, 30, 10] 取 top-3 加权随机。
+/// 候选数 < 3 时按实际数量裁剪权重。
+pub(crate) fn pick_opening_weighted(ranking: &[(Coord, i32)], rng: &mut u64) -> Coord {
+    debug_assert!(!ranking.is_empty());
+    let k = ranking.len().min(3);
+    const WEIGHTS: [u32; 3] = [60, 30, 10];
+    let total: u32 = WEIGHTS[..k].iter().sum();
+    let r = (next_rand(rng) % total as u64) as u32;
+    let mut acc = 0u32;
+    for i in 0..k {
+        acc += WEIGHTS[i];
+        if r < acc {
+            return ranking[i].0;
+        }
+    }
+    ranking[0].0
 }
 
 // ── 兼容老 API（tests / game.rs）─────────────────────────────────
@@ -494,4 +563,57 @@ pub fn ai_best_move_with_tt(
 ) -> (Option<Coord>, SearchInfo) {
     let mut s = Searcher::new(board, ai, tt, limits);
     s.search()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn opening_weighted_distribution_matches_60_30_10() {
+        // 用固定 seed 跑 10000 次：top-3 频率应近似 [60%, 30%, 10%]，
+        // 各自相对于期望的偏差 ≤ 5 个百分点。
+        let ranking = vec![((0, 0), 100), ((1, 1), 90), ((2, 2), 80)];
+        let mut rng: u64 = 0x1234_5678_9ABC_DEF0;
+        let mut counts = [0u32; 3];
+        const N: u32 = 10_000;
+        for _ in 0..N {
+            let m = pick_opening_weighted(&ranking, &mut rng);
+            let i = match m {
+                (0, 0) => 0,
+                (1, 1) => 1,
+                (2, 2) => 2,
+                _ => unreachable!(),
+            };
+            counts[i] += 1;
+        }
+        let p0 = counts[0] as f64 / N as f64;
+        let p1 = counts[1] as f64 / N as f64;
+        let p2 = counts[2] as f64 / N as f64;
+        assert!((p0 - 0.60).abs() < 0.05, "p0 = {}", p0);
+        assert!((p1 - 0.30).abs() < 0.05, "p1 = {}", p1);
+        assert!((p2 - 0.10).abs() < 0.05, "p2 = {}", p2);
+    }
+
+    #[test]
+    fn opening_weighted_handles_short_ranking() {
+        // 只有 1 / 2 个候选时不应 panic，且分布按裁剪后的权重。
+        let one = vec![((5, 5), 0)];
+        let mut rng: u64 = 42;
+        for _ in 0..100 {
+            assert_eq!(pick_opening_weighted(&one, &mut rng), (5, 5));
+        }
+        let two = vec![((0, 0), 10), ((1, 1), 5)];
+        let mut counts = [0u32; 2];
+        for _ in 0..1000 {
+            match pick_opening_weighted(&two, &mut rng) {
+                (0, 0) => counts[0] += 1,
+                (1, 1) => counts[1] += 1,
+                _ => unreachable!(),
+            }
+        }
+        // 60:30 → 2:1 比例。
+        let ratio = counts[0] as f64 / counts[1] as f64;
+        assert!(ratio > 1.5 && ratio < 2.5, "ratio = {}", ratio);
+    }
 }

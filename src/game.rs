@@ -147,7 +147,7 @@ fn run_loop<W: Write>(stdout: &mut W, mode: GameMode) -> io::Result<()> {
         // AI 回合。
         if !game.game_over && !game.is_human_turn() {
             let ai_color = game.current;
-            let limits = SearchLimits::timed(8, 800);
+            let limits = SearchLimits::timed(8, 800).with_opening_random(game.move_count < 8);
             let (mv, _info) = ai_best_move_with_tt(&mut game.board, ai_color, &mut game.tt, limits);
             match mv {
                 Some((r, c)) => {
