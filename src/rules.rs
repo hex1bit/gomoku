@@ -1,10 +1,11 @@
-//! 胜负判定。B 阶段保持原签名，行为不变。
+//! 胜负判定。C1/C2：用 `Stone` + `Board::at`。
 
-use crate::board::{Board, SIZE, WIN_LEN};
+use crate::board::{Board, SIZE, Stone, WIN_LEN};
 
 pub const DIRS: [(i32, i32); 4] = [(0, 1), (1, 0), (1, 1), (1, -1)];
 
-pub fn check_win(board: &Board, row: usize, col: usize, player: u8) -> bool {
+pub fn check_win(board: &Board, row: usize, col: usize, player: Stone) -> bool {
+    debug_assert_ne!(player, Stone::Empty);
     for (dr, dc) in DIRS {
         let mut count = 1;
         for sign in [1i32, -1] {
@@ -14,7 +15,7 @@ pub fn check_win(board: &Board, row: usize, col: usize, player: u8) -> bool {
                 && r < SIZE as i32
                 && c >= 0
                 && c < SIZE as i32
-                && board[r as usize][c as usize] == player
+                && board.at(r as usize, c as usize) == player
             {
                 count += 1;
                 r += sign * dr;

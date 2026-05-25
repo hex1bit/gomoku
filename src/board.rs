@@ -1,18 +1,99 @@
 //! Gomoku 棋盘表示。
 //!
-//! B 阶段：仅迁移现有类型与常量，行为不变。
-//! 后续 C2 会一维化 + Stone enum；C3 棋盘大小运行时化。
+//! - C1：`Stone` enum 取代 `EMPTY/BLACK/WHITE: u8` 魔法常量。
+//! - C2：`Board` 改 struct，`cells` 一维化，外部仅通过 `at/set/clear` 访问；
+//!   维护 `stones` 计数，便于「空盘判定」和未来 Zobrist。
 
 pub const SIZE: usize = 15;
 pub const WIN_LEN: usize = 5;
+pub const CELLS: usize = SIZE * SIZE;
 
-pub const EMPTY: u8 = 0;
-pub const BLACK: u8 = 1; // 玩家
-pub const WHITE: u8 = 2; // AI
+/// 棋子颜色。`#[repr(u8)]` + `Empty = 0` 与历史 u8 编码兼容，便于将来 Zobrist 索引。
+#[repr(u8)]
+#[derive(Copy, Clone, Eq, PartialEq, Debug, Hash)]
+pub enum Stone {
+    Empty = 0,
+    Black = 1,
+    White = 2,
+}
 
-pub type Board = [[u8; SIZE]; SIZE];
+impl Stone {
+    /// 返回对手；要求 `self != Empty`。
+    #[inline]
+    pub fn opp(self) -> Stone {
+        match self {
+            Stone::Black => Stone::White,
+            Stone::White => Stone::Black,
+            Stone::Empty => panic!("Stone::Empty.opp()"),
+        }
+    }
+}
+
+/// `(row, col)`。
+pub type Coord = (usize, usize);
 
 #[inline]
-pub fn empty_board() -> Board {
-    [[EMPTY; SIZE]; SIZE]
+pub fn idx(r: usize, c: usize) -> usize {
+    r * SIZE + c
+}
+
+#[inline]
+pub fn from_idx(i: usize) -> Coord {
+    (i / SIZE, i % SIZE)
+}
+
+#[derive(Clone)]
+pub struct Board {
+    cells: [Stone; CELLS],
+    stones: u16,
+}
+
+impl Board {
+    /// 空棋盘。
+    pub fn new() -> Self {
+        Board {
+            cells: [Stone::Empty; CELLS],
+            stones: 0,
+        }
+    }
+
+    #[inline]
+    pub fn size(&self) -> usize {
+        SIZE
+    }
+
+    #[inline]
+    pub fn at(&self, r: usize, c: usize) -> Stone {
+        self.cells[idx(r, c)]
+    }
+
+    /// 落子。要求 `s != Empty` 且 `(r,c)` 当前为 `Empty`（debug assert）。
+    #[inline]
+    pub fn set(&mut self, r: usize, c: usize, s: Stone) {
+        debug_assert_ne!(s, Stone::Empty, "set with Empty; use clear instead");
+        let i = idx(r, c);
+        debug_assert_eq!(self.cells[i], Stone::Empty, "set on occupied cell");
+        self.cells[i] = s;
+        self.stones += 1;
+    }
+
+    /// 撤子。要求 `(r,c)` 当前非 `Empty`（debug assert）。
+    #[inline]
+    pub fn clear(&mut self, r: usize, c: usize) {
+        let i = idx(r, c);
+        debug_assert_ne!(self.cells[i], Stone::Empty, "clear on empty cell");
+        self.cells[i] = Stone::Empty;
+        self.stones -= 1;
+    }
+
+    #[inline]
+    pub fn stones(&self) -> u16 {
+        self.stones
+    }
+}
+
+impl Default for Board {
+    fn default() -> Self {
+        Self::new()
+    }
 }

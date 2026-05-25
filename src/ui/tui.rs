@@ -1,4 +1,4 @@
-//! crossterm 终端绘制。B 阶段保持原渲染逻辑，行为不变。
+//! crossterm 终端绘制。C1/C2 类型替换；渲染逻辑保持 B 阶段。
 //!
 //! G2 会改为增量重绘；G7 会接入主题。
 
@@ -10,7 +10,7 @@ use crossterm::{
     terminal::{self, ClearType},
 };
 
-use crate::board::{BLACK, SIZE, WHITE};
+use crate::board::{SIZE, Stone};
 use crate::game::Game;
 
 pub const BX: u16 = 3;
@@ -72,8 +72,8 @@ pub fn draw(stdout: &mut impl Write, game: &Game, thinking: bool) -> io::Result<
             let x = BX + c as u16 * CW;
             queue!(stdout, cursor::MoveTo(x, y))?;
             let is_last = game.last_move == Some((r, c));
-            match game.board[r][c] {
-                BLACK => {
+            match game.board.at(r, c) {
+                Stone::Black => {
                     let s = if is_last { "(●)" } else { " ● " };
                     queue!(
                         stdout,
@@ -82,7 +82,7 @@ pub fn draw(stdout: &mut impl Write, game: &Game, thinking: bool) -> io::Result<
                         ResetColor
                     )?;
                 }
-                WHITE => {
+                Stone::White => {
                     let s = if is_last { "(○)" } else { " ○ " };
                     queue!(
                         stdout,
@@ -91,7 +91,7 @@ pub fn draw(stdout: &mut impl Write, game: &Game, thinking: bool) -> io::Result<
                         ResetColor
                     )?;
                 }
-                _ => {
+                Stone::Empty => {
                     if (r, c) == game.cursor {
                         queue!(
                             stdout,
@@ -180,13 +180,13 @@ pub fn draw(stdout: &mut impl Write, game: &Game, thinking: bool) -> io::Result<
     )?;
     let (sc, st): (Color, &str) = if game.game_over {
         match game.winner {
-            BLACK => (Color::Yellow, "★ 恭喜你赢了! ★"),
-            WHITE => (Color::Red, "AI 获胜! 再来?"),
+            Some(Stone::Black) => (Color::Yellow, "★ 恭喜你赢了! ★"),
+            Some(Stone::White) => (Color::Red, "AI 获胜! 再来?"),
             _ => (Color::White, "平局!"),
         }
     } else if thinking {
         (Color::Magenta, "AI 思考中...   ")
-    } else if game.current == BLACK {
+    } else if game.current == Stone::Black {
         (Color::Green, "轮到你落子 ●  ")
     } else {
         (Color::Cyan, "AI 准备落子...  ")

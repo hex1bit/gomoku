@@ -1,4 +1,4 @@
-//! 游戏主循环。B 阶段保持原结构，行为不变。
+//! 游戏主循环。C1/C2：`Game` 内 `Board` 改 struct；`current/winner` 用 `Stone`/`Option<Stone>`。
 //!
 //! F 阶段会引入 `trait Player` + `GameLoop<P1, P2>` 泛型化。
 
@@ -10,28 +10,28 @@ use crossterm::{
     execute, terminal,
 };
 
-use crate::board::{BLACK, Board, EMPTY, SIZE, WHITE, empty_board};
+use crate::board::{Board, Coord, SIZE, Stone};
 use crate::rules::check_win;
 use crate::search::ai_best_move;
 use crate::ui::draw;
 
 pub struct Game {
     pub board: Board,
-    pub cursor: (usize, usize),
-    pub current: u8,
-    pub winner: u8,
+    pub cursor: Coord,
+    pub current: Stone,
+    pub winner: Option<Stone>,
     pub game_over: bool,
-    pub last_move: Option<(usize, usize)>,
+    pub last_move: Option<Coord>,
     pub move_count: u32,
 }
 
 impl Game {
     pub fn new() -> Self {
         Game {
-            board: empty_board(),
+            board: Board::new(),
             cursor: (SIZE / 2, SIZE / 2),
-            current: BLACK,
-            winner: WHITE.wrapping_sub(WHITE), // == EMPTY
+            current: Stone::Black,
+            winner: None,
             game_over: false,
             last_move: None,
             move_count: 0,
@@ -63,17 +63,17 @@ fn run_loop<W: Write>(stdout: &mut W) -> io::Result<()> {
 
     'outer: loop {
         // AI turn
-        if !game.game_over && game.current == WHITE {
+        if !game.game_over && game.current == Stone::White {
             draw(stdout, &game, true)?;
-            if let Some((r, c)) = ai_best_move(&mut game.board, WHITE) {
-                game.board[r][c] = WHITE;
+            if let Some((r, c)) = ai_best_move(&mut game.board, Stone::White) {
+                game.board.set(r, c, Stone::White);
                 game.last_move = Some((r, c));
                 game.move_count += 1;
-                if check_win(&game.board, r, c, WHITE) {
-                    game.winner = WHITE;
+                if check_win(&game.board, r, c, Stone::White) {
+                    game.winner = Some(Stone::White);
                     game.game_over = true;
                 } else {
-                    game.current = BLACK;
+                    game.current = Stone::Black;
                 }
             }
         }
@@ -109,17 +109,17 @@ fn run_loop<W: Write>(stdout: &mut W) -> io::Result<()> {
                         if game.game_over {
                             game = Game::new();
                             break;
-                        } else if game.current == BLACK {
+                        } else if game.current == Stone::Black {
                             let (r, c) = game.cursor;
-                            if game.board[r][c] == EMPTY {
-                                game.board[r][c] = BLACK;
+                            if game.board.at(r, c) == Stone::Empty {
+                                game.board.set(r, c, Stone::Black);
                                 game.last_move = Some((r, c));
                                 game.move_count += 1;
-                                if check_win(&game.board, r, c, BLACK) {
-                                    game.winner = BLACK;
+                                if check_win(&game.board, r, c, Stone::Black) {
+                                    game.winner = Some(Stone::Black);
                                     game.game_over = true;
                                 } else {
-                                    game.current = WHITE;
+                                    game.current = Stone::White;
                                 }
                                 break;
                             }
