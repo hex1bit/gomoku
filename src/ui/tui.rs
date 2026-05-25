@@ -251,6 +251,14 @@ pub fn draw(stdout: &mut impl Write, game: &Game, thinking: bool) -> io::Result<
         }
     } else if thinking {
         (Color::Magenta, "AI 思考中...   ".to_string())
+    } else if let Some(kind) = game.forbidden_hint {
+        // 人类执黑禁手提示：覆盖「轮到你落子」，亮黄色警示。
+        let name = match kind {
+            ForbiddenKind::LongConnect => "长连",
+            ForbiddenKind::DoubleFour => "双四",
+            ForbiddenKind::DoubleThree => "双活三",
+        };
+        (Color::Yellow, format!("⚠ 禁手·{}！换一点", name))
     } else if game.is_human_turn() {
         (Color::Green, "轮到你落子    ".to_string())
     } else {

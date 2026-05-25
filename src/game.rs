@@ -43,6 +43,8 @@ pub struct Game {
     pub forbidden_loss: Option<ForbiddenKind>,
     /// AI 是否被强制认输（黑方所有走法都禁手）。
     pub ai_resigned: bool,
+    /// 人类执黑试图下禁手时的提示（不判负，仅提醒换点）。
+    pub forbidden_hint: Option<ForbiddenKind>,
 }
 
 impl Game {
@@ -71,6 +73,7 @@ impl Game {
             game_index,
             forbidden_loss: None,
             ai_resigned: false,
+            forbidden_hint: None,
         }
     }
 
@@ -90,7 +93,11 @@ impl Game {
 }
 
 /// 落子：人和 AI 共用，含黑禁手 / 胜负判定。返回是否成功落子。
-fn try_place(game: &mut Game, r: usize, c: usize, side: Stone) -> bool {
+///
+/// `by_human=true` 时，人类执黑下出禁手只触发 `forbidden_hint` 提示，不判负；
+/// `by_human=false`（AI 走子）时，黑禁手仍按规则判负——AI 搜索阶段已过滤禁手，
+/// 走到这里说明搜索 bug，让它自然失败更易暴露。
+fn try_place(game: &mut Game, r: usize, c: usize, side: Stone, by_human: bool) -> bool {
     if game.board.at(r, c) != Stone::Empty {
         return false;
     }
@@ -98,11 +105,18 @@ fn try_place(game: &mut Game, r: usize, c: usize, side: Stone) -> bool {
     if side == Stone::Black
         && let Some(kind) = check_forbidden(&mut game.board, r, c)
     {
+        if by_human {
+            // 人类：仅提示，不判负，不修改棋盘。
+            game.forbidden_hint = Some(kind);
+            return false;
+        }
         game.forbidden_loss = Some(kind);
         game.winner = Some(Stone::White);
         game.game_over = true;
         return false;
     }
+    // 成功落子前清掉提示。
+    game.forbidden_hint = None;
     game.board.set(r, c, side);
     game.last_move = Some((r, c));
     game.move_count += 1;
@@ -151,7 +165,7 @@ fn run_loop<W: Write>(stdout: &mut W, mode: GameMode) -> io::Result<()> {
             let (mv, _info) = ai_best_move_with_tt(&mut game.board, ai_color, &mut game.tt, limits);
             match mv {
                 Some((r, c)) => {
-                    let ok = try_place(&mut game, r, c, ai_color);
+                    let ok = try_place(&mut game, r, c, ai_color, false);
                     // AI 算出来的着不应失败；若失败说明搜索 bug。理论上 try_place 在禁手时返回
                     // false，但搜索已过滤禁手——出现这种情况就让 AI 认输。
                     if !ok && !game.game_over {
@@ -219,8 +233,8 @@ fn run_loop<W: Write>(stdout: &mut W, mode: GameMode) -> io::Result<()> {
                         if game.is_human_turn() {
                             let (r, c) = game.cursor;
                             let side = game.current;
-                            // try_place 内含禁手判定，禁手会直接结束本局。
-                            try_place(&mut game, r, c, side);
+                            // try_place 内含禁手判定；人类禁手仅提示不判负。
+                            try_place(&mut game, r, c, side, true);
                             break;
                         }
                     }
