@@ -196,3 +196,26 @@ fn time_limit_respected() {
     assert!(dt < 500, "search 用时 {}ms 超过预期", dt);
     assert!(info.depth_reached >= 1);
 }
+
+#[test]
+fn search_does_not_corrupt_board_on_timeout() {
+    // 触发 timeout 也不能污染 board：搜完后 hash 与 stones 必须与搜前完全一致。
+    let mut b = Board::new();
+    b.set(7, 7, Stone::Black);
+    b.set(8, 8, Stone::White);
+    b.set(7, 8, Stone::Black);
+    let stones_before = b.stones();
+    let hash_before = b.hash();
+
+    let mut tt = Tt::new(4);
+    // 给一个非常紧的硬时限，强制 timeout 在递归中间发生。
+    let limits = SearchLimits::timed(20, 5);
+    let _ = ai_best_move_with_tt(&mut b, Stone::White, &mut tt, limits);
+
+    assert_eq!(b.stones(), stones_before, "search 后 stones 数变了");
+    assert_eq!(
+        b.hash(),
+        hash_before,
+        "search 后 hash 变了——make/unmake 不平衡"
+    );
+}

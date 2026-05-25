@@ -253,17 +253,24 @@ impl<'a> Searcher<'a> {
                     .store(key, score, Some(*m), depth as i8, Bound::Exact);
                 return Ok(score);
             }
-            let score = if i == 0 {
-                -self.pvs(depth - 1, -beta, -alpha, side.opp(), ply + 1)?
+            // 注意：若 pvs 返回 TimedOut，必须先 clear(r,c) 再上抛，
+            // 否则 board 状态被污染，调用方 (game.rs) 会在污染过的盘面上落子。
+            let score_res: Result<i32, TimedOut> = if i == 0 {
+                self.pvs(depth - 1, -beta, -alpha, side.opp(), ply + 1)
+                    .map(|v| -v)
             } else {
-                let null = -self.pvs(depth - 1, -alpha - 1, -alpha, side.opp(), ply + 1)?;
-                if null > alpha && null < beta {
-                    -self.pvs(depth - 1, -beta, -alpha, side.opp(), ply + 1)?
-                } else {
-                    null
+                let null_res = self
+                    .pvs(depth - 1, -alpha - 1, -alpha, side.opp(), ply + 1)
+                    .map(|v| -v);
+                match null_res {
+                    Ok(null) if null > alpha && null < beta => self
+                        .pvs(depth - 1, -beta, -alpha, side.opp(), ply + 1)
+                        .map(|v| -v),
+                    other => other,
                 }
             };
             self.board.clear(r, c);
+            let score = score_res?;
 
             if score > best {
                 best = score;
@@ -361,18 +368,23 @@ impl<'a> Searcher<'a> {
                 self.tt.store(key, s, Some(*m), depth as i8, Bound::Exact);
                 return Ok((Some(*m), s));
             }
-            // PVS：first move 满窗，其后 null-window；返回的是 opp 视角，要取负。
-            let score = if i == 0 {
-                -self.pvs(depth - 1, -beta, -alpha, self.ai.opp(), 1)?
+            // 同 pvs：timeout 必须先 clear 再上抛。
+            let score_res: Result<i32, TimedOut> = if i == 0 {
+                self.pvs(depth - 1, -beta, -alpha, self.ai.opp(), 1)
+                    .map(|v| -v)
             } else {
-                let null = -self.pvs(depth - 1, -alpha - 1, -alpha, self.ai.opp(), 1)?;
-                if null > alpha && null < beta {
-                    -self.pvs(depth - 1, -beta, -alpha, self.ai.opp(), 1)?
-                } else {
-                    null
+                let null_res = self
+                    .pvs(depth - 1, -alpha - 1, -alpha, self.ai.opp(), 1)
+                    .map(|v| -v);
+                match null_res {
+                    Ok(null) if null > alpha && null < beta => self
+                        .pvs(depth - 1, -beta, -alpha, self.ai.opp(), 1)
+                        .map(|v| -v),
+                    other => other,
                 }
             };
             self.board.clear(r, c);
+            let score = score_res?;
             if score > best_score {
                 best_score = score;
                 best_move = Some(*m);
