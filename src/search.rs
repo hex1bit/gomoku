@@ -7,8 +7,8 @@
 
 use std::time::{Duration, Instant};
 
-use crate::board::{Board, Coord, SIZE, Stone, from_idx};
-use crate::eval::evaluate_board;
+use crate::board::{Board, Coord, SIZE, Stone, from_idx, idx};
+use crate::incr::Incremental;
 use crate::rules::check_win;
 use crate::tt::{Bound, Tt};
 
@@ -80,10 +80,13 @@ pub struct Searcher<'a> {
     killers: [Killers; MAX_PLY],
     /// `history[stone_idx][cell]`，stone_idx 用 Stone 的 repr。
     history: [[i32; SIZE * SIZE]; 3],
+    /// 增量评估器（D3）：每次 set/clear 后只 refresh 4 条受影响线。
+    incr: Incremental,
 }
 
 impl<'a> Searcher<'a> {
     pub fn new(board: &'a mut Board, ai: Stone, tt: &'a mut Tt, limits: SearchLimits) -> Self {
+        let incr = Incremental::from_board(board);
         Searcher {
             board,
             ai,
@@ -94,7 +97,23 @@ impl<'a> Searcher<'a> {
             timed_out: false,
             killers: [Killers::default(); MAX_PLY],
             history: [[0i32; SIZE * SIZE]; 3],
+            incr,
         }
+    }
+
+    /// make/unmake 包装：set/clear board 之后必须 refresh 增量评估器。
+    /// `make` 与 `unmake` 是同一段逻辑——`Incremental::refresh_cell` 不区分方向。
+    #[inline]
+    fn make(&mut self, r: usize, c: usize, side: Stone) {
+        self.board.set(r, c, side);
+        self.incr.refresh_cell(self.board, idx(r, c));
+    }
+
+    #[inline]
+    fn unmake(&mut self, r: usize, c: usize) {
+        let i = idx(r, c);
+        self.board.clear(r, c);
+        self.incr.refresh_cell(self.board, i);
     }
 
     #[inline]
@@ -151,17 +170,17 @@ impl<'a> Searcher<'a> {
             return 1_000_000_000_000;
         }
         // 立即胜
-        self.board.set(r, c, side);
+        self.make(r, c, side);
         let me_win = check_win(self.board, r, c, side);
-        self.board.clear(r, c);
+        self.unmake(r, c);
         if me_win {
             return 900_000_000_000;
         }
         // 必挡
         let opp = side.opp();
-        self.board.set(r, c, opp);
+        self.make(r, c, opp);
         let opp_win = check_win(self.board, r, c, opp);
-        self.board.clear(r, c);
+        self.unmake(r, c);
         if opp_win {
             return 800_000_000_000;
         }
@@ -173,11 +192,10 @@ impl<'a> Searcher<'a> {
             return 50_000_000_000;
         }
         let h = self.history[side as usize][r * SIZE + c] as i64;
-        // 启发式 eval：落子后从 side 视角的局面分。
-        self.board.set(r, c, side);
-        let s_ai = evaluate_board(self.board, self.ai);
-        self.board.clear(r, c);
-        let s_side = if side == self.ai { s_ai } else { -s_ai };
+        // 启发式 eval：落子后从 side 视角的局面分（增量评估，O(1)）。
+        self.make(r, c, side);
+        let s_side = self.incr.score(side);
+        self.unmake(r, c);
         h * 16 + s_side
     }
 
@@ -219,8 +237,11 @@ impl<'a> Searcher<'a> {
         }
 
         if depth <= 0 {
-            // 叶子：从 side 视角静态评估（evaluate_board 是 (side - opp)，正合 negamax 视角）。
-            let v = evaluate_board(self.board, side).clamp(-(SCORE_INF as i64), SCORE_INF as i64);
+            // 叶子：从 side 视角增量评估（O(1)，已在 make 时维护）。
+            let v = self
+                .incr
+                .score(side)
+                .clamp(-(SCORE_INF as i64), SCORE_INF as i64);
             return Ok(v as i32);
         }
 
@@ -244,16 +265,16 @@ impl<'a> Searcher<'a> {
 
         for (i, (_, m)) in keyed.iter().enumerate() {
             let (r, c) = *m;
-            self.board.set(r, c, side);
+            self.make(r, c, side);
             // 立即胜：编码 mate 距离。
             if check_win(self.board, r, c, side) {
-                self.board.clear(r, c);
+                self.unmake(r, c);
                 let score = MATE_SCORE - ply as i32;
                 self.tt
                     .store(key, score, Some(*m), depth as i8, Bound::Exact);
                 return Ok(score);
             }
-            // 注意：若 pvs 返回 TimedOut，必须先 clear(r,c) 再上抛，
+            // 注意：若 pvs 返回 TimedOut，必须先 unmake 再上抛，
             // 否则 board 状态被污染，调用方 (game.rs) 会在污染过的盘面上落子。
             let score_res: Result<i32, TimedOut> = if i == 0 {
                 self.pvs(depth - 1, -beta, -alpha, side.opp(), ply + 1)
@@ -269,7 +290,7 @@ impl<'a> Searcher<'a> {
                     other => other,
                 }
             };
-            self.board.clear(r, c);
+            self.unmake(r, c);
             let score = score_res?;
 
             if score > best {
@@ -361,14 +382,14 @@ impl<'a> Searcher<'a> {
 
         for (i, (_, m)) in keyed.iter().enumerate() {
             let (r, c) = *m;
-            self.board.set(r, c, self.ai);
+            self.make(r, c, self.ai);
             if check_win(self.board, r, c, self.ai) {
-                self.board.clear(r, c);
+                self.unmake(r, c);
                 let s = MATE_SCORE;
                 self.tt.store(key, s, Some(*m), depth as i8, Bound::Exact);
                 return Ok((Some(*m), s));
             }
-            // 同 pvs：timeout 必须先 clear 再上抛。
+            // 同 pvs：timeout 必须先 unmake 再上抛。
             let score_res: Result<i32, TimedOut> = if i == 0 {
                 self.pvs(depth - 1, -beta, -alpha, self.ai.opp(), 1)
                     .map(|v| -v)
@@ -383,7 +404,7 @@ impl<'a> Searcher<'a> {
                     other => other,
                 }
             };
-            self.board.clear(r, c);
+            self.unmake(r, c);
             let score = score_res?;
             if score > best_score {
                 best_score = score;

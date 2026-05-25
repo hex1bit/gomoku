@@ -36,6 +36,16 @@ impl PatternCount {
         self.live2 += other.live2;
         self.dead2 += other.dead2;
     }
+
+    pub fn sub(&mut self, other: &PatternCount) {
+        self.five -= other.five;
+        self.live4 -= other.live4;
+        self.dead4 -= other.dead4;
+        self.live3 -= other.live3;
+        self.dead3 -= other.dead3;
+        self.live2 -= other.live2;
+        self.dead2 -= other.dead2;
+    }
 }
 
 /// 一条线上双方的棋型计数。

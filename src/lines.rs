@@ -29,8 +29,7 @@ static DATA: OnceLock<LinesData> = OnceLock::new();
 
 fn build() -> LinesData {
     let mut lines: Vec<LineDesc> = Vec::with_capacity(72);
-    let mut cell_lines: Vec<Vec<u16>> =
-        (0..CELLS).map(|_| Vec::with_capacity(4)).collect();
+    let mut cell_lines: Vec<Vec<u16>> = (0..CELLS).map(|_| Vec::with_capacity(4)).collect();
 
     let push = |lines: &mut Vec<LineDesc>,
                 cell_lines: &mut Vec<Vec<u16>>,
