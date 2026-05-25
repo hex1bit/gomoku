@@ -13,4 +13,6 @@ pub mod game;
 pub mod pattern;
 pub mod rules;
 pub mod search;
+pub mod tt;
 pub mod ui;
+pub mod zobrist;

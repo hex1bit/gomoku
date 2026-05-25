@@ -12,7 +12,8 @@ use crossterm::{
 
 use crate::board::{Board, Coord, SIZE, Stone};
 use crate::rules::check_win;
-use crate::search::ai_best_move;
+use crate::search::{SearchLimits, ai_best_move_with_tt};
+use crate::tt::Tt;
 use crate::ui::draw;
 
 pub struct Game {
@@ -23,6 +24,8 @@ pub struct Game {
     pub game_over: bool,
     pub last_move: Option<Coord>,
     pub move_count: u32,
+    /// 跨着复用的置换表。`new()` 时清空。
+    pub tt: Tt,
 }
 
 impl Game {
@@ -35,6 +38,7 @@ impl Game {
             game_over: false,
             last_move: None,
             move_count: 0,
+            tt: Tt::default(),
         }
     }
 }
@@ -65,7 +69,10 @@ fn run_loop<W: Write>(stdout: &mut W) -> io::Result<()> {
         // AI turn
         if !game.game_over && game.current == Stone::White {
             draw(stdout, &game, true)?;
-            if let Some((r, c)) = ai_best_move(&mut game.board, Stone::White) {
+            let limits = SearchLimits::timed(8, 800);
+            let (mv, _info) =
+                ai_best_move_with_tt(&mut game.board, Stone::White, &mut game.tt, limits);
+            if let Some((r, c)) = mv {
                 game.board.set(r, c, Stone::White);
                 game.last_move = Some((r, c));
                 game.move_count += 1;

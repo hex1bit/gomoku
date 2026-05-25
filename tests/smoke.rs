@@ -1,9 +1,12 @@
-//! 烟囱测试：模块拆分 + C1/C2 后的 invariants。
+//! 烟囱测试：模块拆分 + C1/C2 + D4/D5/D7/D8 后的 invariants。
+
+use std::time::Instant;
 
 use gomoku::board::{Board, SIZE, Stone};
 use gomoku::eval::{WIN_SCORE, evaluate_board, score_line};
 use gomoku::rules::check_win;
-use gomoku::search::{ai_best_move, get_candidates};
+use gomoku::search::{SearchLimits, ai_best_move, ai_best_move_with_tt, get_candidates};
+use gomoku::tt::{Bound, Tt};
 
 #[test]
 fn empty_board_is_zero_eval() {
@@ -108,4 +111,88 @@ fn ai_picks_winning_move() {
     }
     let m = ai_best_move(&mut b, Stone::White).unwrap();
     assert!(m == (7, 2) || m == (7, 7), "AI 未阻挡活四，走了 {:?}", m);
+}
+
+// ── D4 Zobrist ───────────────────────────────────────────────────
+
+#[test]
+fn hash_xor_self_inverse() {
+    // set 后 clear，hash 应回到 0。
+    let mut b = Board::new();
+    let h0 = b.hash();
+    b.set(7, 7, Stone::Black);
+    assert_ne!(b.hash(), h0);
+    b.clear(7, 7);
+    assert_eq!(b.hash(), h0);
+}
+
+#[test]
+fn different_positions_distinct_hash() {
+    // 不同布局应产生不同 hash（极大概率）。
+    let mut a = Board::new();
+    let mut b = Board::new();
+    a.set(7, 7, Stone::Black);
+    a.set(7, 8, Stone::White);
+    b.set(7, 8, Stone::White);
+    b.set(7, 7, Stone::Black);
+    // 顺序无关：相同最终布局 hash 必相同。
+    assert_eq!(a.hash(), b.hash());
+
+    let mut c = Board::new();
+    c.set(7, 7, Stone::White); // 不同颜色
+    c.set(7, 8, Stone::Black);
+    assert_ne!(a.hash(), c.hash());
+}
+
+// ── D5 TT ────────────────────────────────────────────────────────
+
+#[test]
+fn tt_probe_after_store() {
+    let mut tt = Tt::new(1);
+    assert!(tt.slots() >= 1);
+    let key = 0xDEADBEEF_CAFEBABE_u64;
+    assert!(tt.probe(key).is_none());
+    tt.store(key, 42, Some((7, 7)), 5, Bound::Exact);
+    let e = tt.probe(key).expect("hit after store");
+    assert_eq!(e.value, 42);
+    assert_eq!(e.depth, 5);
+    assert_eq!(e.best_move(), Some((7, 7)));
+    assert_eq!(e.bound(), Bound::Exact);
+}
+
+#[test]
+fn tt_clear_resets() {
+    let mut tt = Tt::new(1);
+    tt.store(123, 1, None, 1, Bound::Lower);
+    assert!(tt.probe(123).is_some());
+    tt.clear();
+    assert!(tt.probe(123).is_none());
+}
+
+// ── D7 search: mate / time ──────────────────────────────────────
+
+#[test]
+fn mate_in_one_for_self() {
+    // 黑四连一头开放：黑走子下一手必胜（mate-in-1）。
+    let mut b = Board::new();
+    for c in 3..7 {
+        b.set(7, c, Stone::Black);
+    }
+    let m = ai_best_move(&mut b, Stone::Black).unwrap();
+    assert!(m == (7, 7) || m == (7, 2), "AI 未拿下必胜点，走了 {:?}", m);
+}
+
+#[test]
+fn time_limit_respected() {
+    // 设硬时限 200ms，搜索必须在 ~500ms 内返回（含一些余量）。
+    let mut b = Board::new();
+    b.set(7, 7, Stone::Black);
+    let mut tt = Tt::new(4);
+    let limits = SearchLimits::timed(20, 200);
+    let t0 = Instant::now();
+    let (mv, info) = ai_best_move_with_tt(&mut b, Stone::White, &mut tt, limits);
+    let dt = t0.elapsed().as_millis() as u64;
+    assert!(mv.is_some());
+    assert!(dt < 500, "search 用时 {}ms 超过预期", dt);
+    assert!(info.depth_reached >= 1);
 }
