@@ -72,27 +72,48 @@ pub fn draw(stdout: &mut impl Write, game: &Game, thinking: bool) -> io::Result<
             let x = BX + c as u16 * CW;
             queue!(stdout, cursor::MoveTo(x, y))?;
             let is_last = game.last_move == Some((r, c));
+            let is_cursor = (r, c) == game.cursor;
             match game.board.at(r, c) {
                 Stone::Black => {
                     let s = if is_last { "(●)" } else { " ● " };
-                    queue!(
-                        stdout,
-                        SetForegroundColor(Color::White),
-                        Print(s),
-                        ResetColor
-                    )?;
+                    if is_cursor {
+                        queue!(
+                            stdout,
+                            SetForegroundColor(Color::White),
+                            SetBackgroundColor(Color::Green),
+                            Print(s),
+                            ResetColor
+                        )?;
+                    } else {
+                        queue!(
+                            stdout,
+                            SetForegroundColor(Color::White),
+                            Print(s),
+                            ResetColor
+                        )?;
+                    }
                 }
                 Stone::White => {
                     let s = if is_last { "(○)" } else { " ○ " };
-                    queue!(
-                        stdout,
-                        SetForegroundColor(Color::Cyan),
-                        Print(s),
-                        ResetColor
-                    )?;
+                    if is_cursor {
+                        queue!(
+                            stdout,
+                            SetForegroundColor(Color::Cyan),
+                            SetBackgroundColor(Color::Green),
+                            Print(s),
+                            ResetColor
+                        )?;
+                    } else {
+                        queue!(
+                            stdout,
+                            SetForegroundColor(Color::Cyan),
+                            Print(s),
+                            ResetColor
+                        )?;
+                    }
                 }
                 Stone::Empty => {
-                    if (r, c) == game.cursor {
+                    if is_cursor {
                         queue!(
                             stdout,
                             SetForegroundColor(Color::Black),
